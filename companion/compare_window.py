@@ -2,12 +2,12 @@
 from pathlib import Path
 
 from PyQt5.QtCore import QSignalBlocker, Qt
-from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QHeaderView, QListWidget,
     QListWidgetItem, QSizePolicy, QTableWidget, QTableWidgetItem,
 )
 
+from .chapter_tools import highlight
 from .comparison import BEATS, SIDES, Chapter, compare, validate
 from .history import Snapshot, read_snapshot
 from .sources import from_files
@@ -237,12 +237,4 @@ class CompareWindow(Workshop):
             return
         chapter = self.books[side][finding.chapter]
         self.location.setText(f"{place}  /  {finding.chapter + 1:02d}  ·  {chapter.title}")
-        self.original.setPlainText(chapter.text)
-        # Qt 光标使用 UTF-16 单元。按核实过的偏移计算，避免表情符号导致高亮错位。
-        before = chapter.text[:chapter.text.index(finding.quote)]
-        start = len(before.encode("utf-16-le")) // 2
-        cursor = self.original.textCursor()
-        cursor.setPosition(start)
-        cursor.setPosition(start + len(finding.quote.encode("utf-16-le")) // 2, QTextCursor.KeepAnchor)
-        self.original.setTextCursor(cursor)
-        self.original.centerCursor()
+        highlight(self.original, chapter.text, finding.quote)

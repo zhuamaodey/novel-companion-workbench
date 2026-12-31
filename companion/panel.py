@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 
 from providers import ProviderError, registry
 from .follow import WindowFollower
-from .history import DEFAULT_ROOT
+from .history import DEFAULT_ROOT, Snapshot
 from .reading import MAX_NOTE, MAX_TEXT, MODES, RANGES, Reading, load_reading, review_prompt
 from .style import QSS, button, icon, label, rule
 from .submission import submission_text
@@ -86,6 +86,8 @@ class Review:
     text: str
     note: str
     mode: str
+    snapshot: Snapshot = field(repr=False)
+    chapter_text: str = field(repr=False)
     started: float = field(default_factory=monotonic)
     cancel: Event = field(default_factory=Event)
     pending: dict = field(default_factory=dict)
@@ -249,7 +251,7 @@ class Sidebar(QMainWindow):
         route = row(7)
         route.addWidget(label("发给", "heading"))
         self.ai_buttons = {}
-        other = button("更多", tip="双终端陪写、拆书对照表和其他 AI 接口")
+        other = button("更多", tip="双终端、拆书、跨章工具和其他 AI 接口")
         menu = QMenu(other)
         other.setMenu(menu)
         self.open_dual = menu.addAction("打开双终端")
@@ -259,6 +261,12 @@ class Sidebar(QMainWindow):
         menu.addSeparator()
         self.compare_action = menu.addAction("拆书对照表")
         self.compare_action.triggered.connect(self._comparison)
+        self.continuity_action = menu.addAction("按章知情与伏笔")
+        self.continuity_action.triggered.connect(self._continuity)
+        self.verdict_action = menu.addAction("审稿裁决去重")
+        self.verdict_action.triggered.connect(lambda: self._verdicts())
+        self.impact_action = menu.addAction("改稿影响分析")
+        self.impact_action.triggered.connect(self._impact)
         menu.addSeparator()
         for provider_id, provider in self.providers.items():
             ok, message = provider.available()
@@ -332,9 +340,13 @@ class Sidebar(QMainWindow):
         self.next_btn.setFixedHeight(41)
         self.next_btn.clicked.connect(self._next)
         layout.addWidget(self.next_btn)
-        last = label("仅保留最近一次结果，关闭窗口后清空。", "hint")
-        last.setAlignment(Qt.AlignCenter)
-        layout.addWidget(last)
+        foot = row()
+        foot.addWidget(label("快审仅保留一轮，关窗清空。", "hint"), 1)
+        self.review_verdict = button("合并裁决", "pill", "本机并排核对 Claude 与 Codex 的意见")
+        self.review_verdict.setEnabled(False)
+        self.review_verdict.clicked.connect(self._review_verdicts)
+        foot.addWidget(self.review_verdict)
+        layout.addLayout(foot)
         return panel
 
     def _folder_tip(self):
@@ -475,6 +487,8 @@ class Sidebar(QMainWindow):
             return
         excerpt = self._excerpt()
         count = len(excerpt)
+        for tool in (self.continuity_action, self.verdict_action, self.impact_action):
+            tool.setEnabled(bool(self.reading.current and not self.reading.error and self.reading.text))
         self.copy_dual.setEnabled(bool(
             self.reading.current and not self.reading.error and excerpt.strip()
             and count <= MAX_TEXT and len(self.note.toPlainText()) <= MAX_NOTE
@@ -533,7 +547,9 @@ class Sidebar(QMainWindow):
         if not snap or not keys or not self.send.isEnabled():
             return
         mode = self.modes.checkedButton().text()
-        rv = Review(snap.title, snap.timestamp, self._excerpt(), self.note.toPlainText(), mode)
+        rv = Review(snap.title, snap.timestamp, self._excerpt(), self.note.toPlainText(), mode,
+                    snap, self.reading.text)
+        self.review_verdict.setEnabled(False)
         prompt = review_prompt(mode, rv.text, rv.note)
         self.review = rv
         self._shown_answer = None
@@ -566,6 +582,7 @@ class Sidebar(QMainWindow):
 
     def _finished(self):
         self._set_next(False)
+        self.review_verdict.setEnabled(bool(self.review.replies.keys() & {"claude", "codex"}))
         self.answer_tab.setText(f"AI 建议  ·  {len(self.review.replies)} 份" if self.review.replies else "AI 建议  ·  未完成")
         if self.review.replies and self.author.currentData() in self.review.errors:
             self.author.setCurrentIndex(self.author.findData(next(iter(self.review.replies))))
@@ -612,17 +629,44 @@ class Sidebar(QMainWindow):
         from .compare_window import CompareWindow
         self._open_tool(CompareWindow)
 
-    def _open_tool(self, window_type):
+    def _continuity(self):
+        from .chapter_tools import work_id
+        from .continuity_window import ContinuityWindow
+        window = self._open_tool(ContinuityWindow)
+        if window and window.book != work_id(self.reading.current):
+            window.status.setText("仍是开窗时的作品。要查看另一部作品的记录，请关闭本窗再打开。")
+
+    def _impact(self):
+        from .impact_window import ImpactWindow
+        window = self._open_tool(ImpactWindow)
+        if window and window.current != self.reading.current:
+            window.status.setText("仍是开窗时的章节。要核对另一章，请关闭本窗再打开。")
+
+    def _verdicts(self, review=None):
+        from .verdict_window import VerdictWindow
+        window = self._open_tool(VerdictWindow, review)
+        if not window:
+            return
+        changed = window.snapshot != self.reading.current or window.text != self._excerpt()
+        if window.review is not review or (not review and changed):
+            window.status.setText("仍显示开窗时的原文和意见。要处理新选段或新一轮审稿，请关闭本窗再打开。")
+
+    def _review_verdicts(self):
+        if self.review and not self._busy():
+            self._verdicts(self.review)
+
+    def _open_tool(self, window_type, *args):
         if self._closing:
             return
         if window_type not in self.tools:
-            window = window_type(self)
+            window = window_type(self, *args)
             self.tools[window_type] = window
             window.finished.connect(lambda: self.tools.pop(window_type, None))
         window = self.tools[window_type]
         window.showNormal()
         window.raise_()
         window.activateWindow()
+        return window
 
     def _open_terminals(self):
         try:
