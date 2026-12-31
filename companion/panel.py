@@ -113,6 +113,7 @@ class Sidebar(QMainWindow):
         self._shown_answer = None
         self._closing = False
         self._submission_dialog = None
+        self.tools = {}
         self._build(follow)
         self.follower = WindowFollower(self)
         self.follower.statusChanged.connect(self.window_state.setText)
@@ -229,6 +230,10 @@ class Sidebar(QMainWindow):
             option.setChecked(index == 0)
             modes.addWidget(option, 1)
         layout.addLayout(modes)
+        self.plan_btn = button("帮我理思路", "pill", "三问选路线，展开雪花法三场戏提纲")
+        self.plan_btn.hide()
+        self.plan_btn.clicked.connect(self._planning)
+        self.modes.button(list(MODES).index("剧情灵感")).toggled.connect(self.plan_btn.setVisible)
         self.note = text_area("note")
         self.note.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.note.setPlaceholderText("补充问题（选填）\n例如，结尾的悬念够强吗？")
@@ -236,18 +241,24 @@ class Sidebar(QMainWindow):
         self.note.setAccessibleName("补充问题")
         self.note.setFixedHeight(59)
         self.note.textChanged.connect(self._update_send)
-        layout.addWidget(self.note)
+        questions = row()
+        questions.addWidget(self.note, 1)
+        questions.addWidget(self.plan_btn)
+        layout.addLayout(questions)
 
         route = row(7)
         route.addWidget(label("发给", "heading"))
         self.ai_buttons = {}
-        other = button("更多", tip="双终端陪写和其他 AI 接口")
+        other = button("更多", tip="双终端陪写、拆书对照表和其他 AI 接口")
         menu = QMenu(other)
         other.setMenu(menu)
         self.open_dual = menu.addAction("打开双终端")
         self.open_dual.triggered.connect(self._open_terminals)
         self.copy_dual = menu.addAction("复制同版送审文字")
         self.copy_dual.triggered.connect(self._copy_submission)
+        menu.addSeparator()
+        self.compare_action = menu.addAction("拆书对照表")
+        self.compare_action.triggered.connect(self._comparison)
         menu.addSeparator()
         for provider_id, provider in self.providers.items():
             ok, message = provider.available()
@@ -593,6 +604,26 @@ class Sidebar(QMainWindow):
             self.answer.setPlainText(text)
             self.copy.setText("复制")
 
+    def _planning(self):
+        from .plan_window import PlanWindow
+        self._open_tool(PlanWindow)
+
+    def _comparison(self):
+        from .compare_window import CompareWindow
+        self._open_tool(CompareWindow)
+
+    def _open_tool(self, window_type):
+        if self._closing:
+            return
+        if window_type not in self.tools:
+            window = window_type(self)
+            self.tools[window_type] = window
+            window.finished.connect(lambda: self.tools.pop(window_type, None))
+        window = self.tools[window_type]
+        window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
     def _open_terminals(self):
         try:
             from dual import open_terminals
@@ -655,6 +686,8 @@ class Sidebar(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
+        for window in list(self.tools.values()):
+            window.reject()
         if self._submission_dialog is not None:
             self._submission_dialog.reject()
         self.refresh.stop()
